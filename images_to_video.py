@@ -89,8 +89,13 @@ def detect_sequence_in_directory(directory):
 
 def build_ffmpeg_cmd(directory, base, ext, padding, fps, crf, preset,
                      first_frame, output_path, audio_path=None, sep=".",
-                     frame_count=0):
-    """Build the ffmpeg command list."""
+                     frame_count=0, audio_offset_frames=0):
+    """Build the ffmpeg command list.
+
+    audio_offset_frames: slip the audio against the picture.
+        > 0  audio starts later (silence padded in front)
+        < 0  audio starts earlier (head of the audio is trimmed)
+    """
     # ffmpeg input pattern:  Name.%04d.png  or  Name_%04d.png  etc.
     input_pattern = os.path.join(directory, f"{base}{sep}%0{padding}d{ext}")
     cmd = [
@@ -111,6 +116,14 @@ def build_ffmpeg_cmd(directory, base, ext, padding, fps, crf, preset,
         "-pix_fmt", "yuv420p",   # broad compatibility
     ]
     if audio_path:
+        if audio_offset_frames and fps > 0:
+            offset_sec = audio_offset_frames / fps
+            if offset_sec > 0:
+                # all=1 delays every channel, not just the first
+                af = f"adelay={offset_sec * 1000:.3f}:all=1"
+            else:
+                af = f"atrim=start={-offset_sec:.4f},asetpts=PTS-STARTPTS"
+            cmd += ["-af", af]
         cmd += ["-c:a", "aac", "-b:a", "192k"]
         # Lock output duration to the image sequence length so audio
         # can neither extend nor truncate the video.
@@ -176,7 +189,7 @@ class ImagesToVideoGUI:
         self.root.resizable(False, False)
         self.root.configure(bg=self.BG)
         self.root.attributes("-topmost", True)
-        w, h = 540, 460
+        w, h = 540, 495
         sx = (self.root.winfo_screenwidth() - w) // 2
         sy = (self.root.winfo_screenheight() - h) // 2
         self.root.geometry(f"{w}x{h}+{sx}+{sy}")
@@ -262,7 +275,7 @@ class ImagesToVideoGUI:
 
         # ── Audio file (optional) ────────────────────────────────────
         audio_frame = tk.Frame(self.root, bg=self.BG)
-        audio_frame.pack(pady=(0, 12), **px, fill="x")
+        audio_frame.pack(pady=(0, 6), **px, fill="x")
 
         tk.Label(audio_frame, text="Audio:", font=("Segoe UI", 10),
             fg=self.FG, bg=self.BG).pack(side="left")
@@ -285,6 +298,21 @@ class ImagesToVideoGUI:
             font=("Segoe UI", 9), fg=self.RED, bg=self.BTN_BG,
             activebackground=self.SURFACE, relief="flat", cursor="hand2",
             command=lambda: self.audio_var.set("")).pack(side="left", padx=(2, 0))
+
+        # ── Audio offset ─────────────────────────────────────────────
+        offset_frame = tk.Frame(self.root, bg=self.BG)
+        offset_frame.pack(pady=(0, 12), **px, fill="x")
+
+        tk.Label(offset_frame, text="Audio offset:", font=("Segoe UI", 10),
+            fg=self.FG, bg=self.BG).pack(side="left")
+        self.offset_var = tk.StringVar(value="0")
+        tk.Entry(offset_frame, textvariable=self.offset_var,
+            width=6, font=("Segoe UI", 10), bg=self.SURFACE, fg=self.FG,
+            insertbackground=self.FG, relief="flat", bd=2
+        ).pack(side="left", padx=(6, 6))
+        tk.Label(offset_frame,
+            text="frames   (+ starts audio later,  − trims audio head)",
+            font=("Segoe UI", 9), fg=self.FG_MUTED, bg=self.BG).pack(side="left")
 
         # ── Progress ─────────────────────────────────────────────────
         self.progress = ttk.Progressbar(self.root, length=490, mode="determinate",
@@ -389,6 +417,13 @@ class ImagesToVideoGUI:
                 f"Audio file not found:\n{audio_path}")
             return
 
+        try:
+            audio_offset = int(self.offset_var.get().strip() or 0)
+        except ValueError:
+            messagebox.showerror("Invalid Offset",
+                "Audio offset must be a whole number of frames (e.g. 12 or -8).")
+            return
+
         # Warn if file exists
         if os.path.isfile(output_path):
             if not messagebox.askyesno("Overwrite?",
@@ -399,15 +434,18 @@ class ImagesToVideoGUI:
         self.convert_btn.config(state="disabled", bg=self.BTN_BG)
         self._ui(self._set_status, "Converting...")
         threading.Thread(target=self._run_convert,
-            args=(fps, crf, preset, output_path, audio_path), daemon=True).start()
+            args=(fps, crf, preset, output_path, audio_path, audio_offset),
+            daemon=True).start()
 
-    def _run_convert(self, fps, crf, preset, output_path, audio_path=None):
+    def _run_convert(self, fps, crf, preset, output_path, audio_path=None,
+                     audio_offset=0):
         try:
             cmd = build_ffmpeg_cmd(
                 self.directory, self.base, self.ext, self.padding,
                 fps, crf, preset, self.first, output_path,
                 audio_path=audio_path, sep=self.sep,
-                frame_count=self.count
+                frame_count=self.count,
+                audio_offset_frames=audio_offset
             )
 
             # Log the full command for debugging

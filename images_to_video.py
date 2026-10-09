@@ -22,6 +22,7 @@ from tkinter import messagebox, ttk, filedialog
 DEFAULT_FPS = 24
 DEFAULT_CRF = 18          # quality: 0 = lossless, 51 = worst; ~18 is visually lossless
 DEFAULT_PRESET = "medium"  # x264 speed preset
+DEFAULT_START_FRAME = 1001  # frame the audio starts on (shot start in the edit)
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".exr", ".tga", ".tif", ".tiff", ".bmp", ".dpx"}
 AUDIO_EXTENSIONS = {".wav", ".mp3", ".aac", ".flac", ".ogg", ".m4a", ".wma"}
 
@@ -189,7 +190,7 @@ class ImagesToVideoGUI:
         self.root.resizable(False, False)
         self.root.configure(bg=self.BG)
         self.root.attributes("-topmost", True)
-        w, h = 540, 495
+        w, h = 540, 515
         sx = (self.root.winfo_screenwidth() - w) // 2
         sy = (self.root.winfo_screenheight() - h) // 2
         self.root.geometry(f"{w}x{h}+{sx}+{sy}")
@@ -301,18 +302,35 @@ class ImagesToVideoGUI:
 
         # ── Audio offset ─────────────────────────────────────────────
         offset_frame = tk.Frame(self.root, bg=self.BG)
-        offset_frame.pack(pady=(0, 12), **px, fill="x")
+        offset_frame.pack(pady=(0, 2), **px, fill="x")
+
+        # Start frame = the frame the audio begins on. The offset is derived
+        # from it (start - first image) but can still be typed over.
+        tk.Label(offset_frame, text="Start frame:", font=("Segoe UI", 10),
+            fg=self.FG, bg=self.BG).pack(side="left")
+        self.start_var = tk.StringVar(value=str(DEFAULT_START_FRAME))
+        tk.Entry(offset_frame, textvariable=self.start_var,
+            width=6, font=("Segoe UI", 10), bg=self.SURFACE, fg=self.FG,
+            insertbackground=self.FG, relief="flat", bd=2
+        ).pack(side="left", padx=(6, 16))
 
         tk.Label(offset_frame, text="Audio offset:", font=("Segoe UI", 10),
             fg=self.FG, bg=self.BG).pack(side="left")
-        self.offset_var = tk.StringVar(value="0")
+        self.offset_var = tk.StringVar()
         tk.Entry(offset_frame, textvariable=self.offset_var,
             width=6, font=("Segoe UI", 10), bg=self.SURFACE, fg=self.FG,
             insertbackground=self.FG, relief="flat", bd=2
         ).pack(side="left", padx=(6, 6))
-        tk.Label(offset_frame,
-            text="frames   (+ starts audio later,  − trims audio head)",
+        tk.Label(offset_frame, text="frames",
             font=("Segoe UI", 9), fg=self.FG_MUTED, bg=self.BG).pack(side="left")
+
+        tk.Label(self.root,
+            text="Offset = start frame − first image.  + starts audio later,  − trims audio head",
+            font=("Segoe UI", 8), fg=self.FG_MUTED, bg=self.BG
+        ).pack(pady=(0, 12), **px, anchor="w")
+
+        self.start_var.trace_add("write", lambda *_: self._update_offset())
+        self._update_offset()
 
         # ── Progress ─────────────────────────────────────────────────
         self.progress = ttk.Progressbar(self.root, length=490, mode="determinate",
@@ -365,6 +383,14 @@ class ImagesToVideoGUI:
         )
         if path:
             self.audio_var.set(path)
+
+    def _update_offset(self):
+        """Recompute the audio offset from the start frame."""
+        try:
+            start = int(self.start_var.get().strip())
+        except ValueError:
+            return  # mid-typing; leave the offset as is
+        self.offset_var.set(str(start - self.first))
 
     def _cancel(self):
         self.cancelled = True

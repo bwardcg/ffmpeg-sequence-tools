@@ -4,6 +4,7 @@ Right-click context menu integration for Windows 11 (folders).
 Usage:
     python folder_contact_sheet.py "<path_to_folder>"
 
+- Finds movies in the folder and its subfolders (one-clip-per-folder packs).
 - Up to 16 clips (grid grows to fit: 2 clips = 2x1, 5 = 3x2, 16 = 4x4).
 - Secondary elements (names with a _matte or _alpha part) are skipped.
 - Each clip's file name is burned in, top left of its cell.
@@ -27,6 +28,7 @@ SKIP_TAGS = ("matte", "alpha")   # skip clips whose name has _matte / _alpha as 
 FONT = r"C\:/Windows/Fonts/arialbd.ttf"   # colon escaped for the ffmpeg filter graph
 
 _SKIP_RE = re.compile(r"(^|[._\-])(%s)([._\-]|$)" % "|".join(SKIP_TAGS), re.IGNORECASE)
+_SHEET_RE = re.compile(r"_contact_sheet(_v\d{3})?$", re.IGNORECASE)   # our own outputs
 
 # Hide the console window of every ffmpeg / ffprobe call
 _SI = subprocess.STARTUPINFO()
@@ -41,13 +43,21 @@ def natural_key(name):
 
 
 def find_clips(folder):
-    """Return (clips, skipped): movie paths in the folder, minus mattes/alphas."""
+    """Return (clips, skipped): movie paths in the folder and its subfolders
+    (stock packs often keep one clip per folder), minus mattes/alphas.
+    Folders starting with '.' or '_' (_trash, _converted) and earlier
+    contact sheets are ignored."""
+    found = []
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith((".", "_"))]
+        for f in files:
+            stem, ext = os.path.splitext(f)
+            if ext.lower() in VIDEO_EXTENSIONS and not f.startswith(".") and not _SHEET_RE.search(stem):
+                found.append(os.path.join(root, f))
+    found.sort(key=lambda p: natural_key(os.path.relpath(p, folder)))
     clips, skipped = [], []
-    for f in sorted(os.listdir(folder), key=natural_key):
-        path = os.path.join(folder, f)
-        stem, ext = os.path.splitext(f)
-        if not os.path.isfile(path) or ext.lower() not in VIDEO_EXTENSIONS or f.startswith("."):
-            continue
+    for path in found:
+        stem = os.path.splitext(os.path.basename(path))[0]
         (skipped if _SKIP_RE.search(stem) else clips).append(path)
     return clips, skipped
 

@@ -7,7 +7,9 @@ Usage:
 - Finds movies in the folder and its subfolders (one-clip-per-folder packs).
 - Up to 16 clips (grid grows to fit: 2 clips = 2x1, 5 = 3x2, 16 = 4x4).
 - Sheet is 1920x1080 for up to 9 clips, 2560x1440 for 10-16.
-- Secondary elements (names with a _matte or _alpha part) are skipped.
+- Secondary elements are skipped: names with a _matte or _alpha part, and
+  extra colorspace / resolution variants of the same clip (keeps REC709,
+  smallest resolution).
 - Each clip's file name is burned in, top left of its cell.
 - Shorter clips loop until the longest clip ends. No audio.
 - Output: <FolderName>_contact_sheet.mp4 next to the folder (not inside it).
@@ -30,6 +32,17 @@ FONT = r"C\:/Windows/Fonts/arialbd.ttf"   # colon escaped for the ffmpeg filter 
 
 _SKIP_RE = re.compile(r"(^|[._\-])(%s)([._\-]|$)" % "|".join(SKIP_TAGS), re.IGNORECASE)
 _SHEET_RE = re.compile(r"_contact_sheet(_v\d{3})?$", re.IGNORECASE)   # our own outputs
+
+# Variant tags: the same clip delivered in several colorspaces / resolutions
+# (PF0023-01_Clip-1_LOG3G10_4K.mov + PF0023-01_Clip-1_REC709_4K.mov).
+# Only one variant per clip goes on the sheet.
+DISPLAY_TAGS = r"REC709|R709|BT709|SRGB|SDR"                       # preferred: already graded
+LOG_TAGS = (r"LOG|DLOG|DLOGM|SLOG[23]?|CLOG[23]?|VLOG|FLOG|NLOG|LOGC[34]?|"
+            r"LOG3G1[02]|ACES|ACESCG|LINEAR|LIN|RAW|HLG|PQ|REC2020|HDR")
+RES_TAGS = r"\d{3,4}P|SD|HD|FHD|UHD|QHD|\d{1,2}K"
+_VARIANT_RE = re.compile(r"(?<![^._\- ])(%s|%s|%s)(?![^._\- ])" % (DISPLAY_TAGS, LOG_TAGS, RES_TAGS),
+                         re.IGNORECASE)
+_RES_ORDER = {"SD": 480, "HD": 1080, "FHD": 1080, "QHD": 1440, "UHD": 2160}
 
 # Hide the console window of every ffmpeg / ffprobe call
 _SI = subprocess.STARTUPINFO()
@@ -60,7 +73,48 @@ def find_clips(folder):
     for path in found:
         stem = os.path.splitext(os.path.basename(path))[0]
         (skipped if _SKIP_RE.search(stem) else clips).append(path)
-    return clips, skipped
+    clips, variants = drop_variants(clips)
+    return clips, skipped + variants
+
+
+def variant_key(path):
+    """Folder + file name with colorspace / resolution tags removed."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    base = re.sub(r"[._\- ]+", "_", _VARIANT_RE.sub("", stem)).strip("_").lower()
+    return os.path.dirname(path), base or stem.lower()   # name was all tags: no grouping
+
+
+def variant_rank(path):
+    """Lower is better: graded (REC709) before log/raw, then smallest resolution
+    (fastest to decode, and the sheet cells are small anyway)."""
+    stem = os.path.splitext(os.path.basename(path))[0]
+    tags = [t.upper() for t in _VARIANT_RE.findall(stem)]
+    if any(re.fullmatch(DISPLAY_TAGS, t, re.IGNORECASE) for t in tags):
+        look = 0
+    elif any(re.fullmatch(LOG_TAGS, t, re.IGNORECASE) for t in tags):
+        look = 2
+    else:
+        look = 1
+    res = 0
+    for t in tags:
+        if t in _RES_ORDER:
+            res = _RES_ORDER[t]
+        elif re.fullmatch(r"\d{1,2}K", t):
+            res = int(t[:-1]) * 540          # 4K ~ 2160, 2K ~ 1080
+        elif re.fullmatch(r"\d{3,4}P", t):
+            res = int(t[:-1])
+    return look, res
+
+
+def drop_variants(clips):
+    """Keep one clip per variant group; return (kept, dropped) in original order."""
+    groups = {}
+    for path in clips:
+        groups.setdefault(variant_key(path), []).append(path)
+    best = {key: min(paths, key=variant_rank) for key, paths in groups.items()}
+    kept = [p for p in clips if best[variant_key(p)] == p]
+    dropped = [p for p in clips if best[variant_key(p)] != p]
+    return kept, dropped
 
 
 def probe(path, entries, stream=True):
@@ -187,7 +241,7 @@ class ContactSheetGUI:
         if len(clips) > MAX_CLIPS:
             info += f"\n{len(clips) - MAX_CLIPS} more clips ignored (max {MAX_CLIPS})"
         if skipped:
-            info += f"\n{len(skipped)} matte/alpha clips skipped"
+            info += f"\n{len(skipped)} secondary clips skipped"
         tk.Label(self.root, text=info, font=("Segoe UI", 10), fg=self.FG,
             bg=self.BG, justify="center").pack(pady=(10, 4))
         tk.Label(self.root, text=os.path.basename(self.output_path), font=("Segoe UI", 9),
@@ -320,7 +374,7 @@ def main():
         root.withdraw()
         messagebox.showinfo("No Movies Found",
             f"No movies found in:\n{path}"
-            + (f"\n\n({len(skipped)} matte/alpha clips were skipped)" if skipped else ""))
+            + (f"\n\n({len(skipped)} secondary clips were skipped)" if skipped else ""))
         sys.exit(0)
 
     ContactSheetGUI(path, clips, skipped)

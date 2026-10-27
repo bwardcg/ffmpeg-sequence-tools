@@ -6,6 +6,7 @@ Usage:
 
 - Finds movies in the folder and its subfolders (one-clip-per-folder packs).
 - Up to 16 clips (grid grows to fit: 2 clips = 2x1, 5 = 3x2, 16 = 4x4).
+- Sheet is 1920x1080 for up to 9 clips, 2560x1440 for 10-16.
 - Secondary elements (names with a _matte or _alpha part) are skipped.
 - Each clip's file name is burned in, top left of its cell.
 - Shorter clips loop until the longest clip ends. No audio.
@@ -18,7 +19,7 @@ from tkinter import messagebox, ttk, filedialog
 
 # ── Defaults ─────────────────────────────────────────────────────────────────
 MAX_CLIPS = 16
-SHEET_W, SHEET_H = 3840, 2160
+HD_MAX_CLIPS = 9           # up to this many clips -> 1920x1080, more -> 2560x1440
 GAP = 8                    # black gutter between cells
 DEFAULT_CRF = 20
 DEFAULT_PRESET = "medium"
@@ -87,6 +88,11 @@ def grid_for(n):
     return cols, math.ceil(n / cols)
 
 
+def sheet_size(n):
+    """HD for small sheets, 1440p (the cap) once cells would get too small."""
+    return (1920, 1080) if n <= HD_MAX_CLIPS else (2560, 1440)
+
+
 def unique_output(folder):
     """<parent>/<FolderName>_contact_sheet.mp4, versioned if it already exists."""
     folder = os.path.normpath(folder)
@@ -102,9 +108,10 @@ def unique_output(folder):
 def build_command(clips, fps, length, output_path):
     """One chain per clip (fit, pad, label), then xstack into a grid."""
     cols, rows = grid_for(len(clips))
-    cell_w, cell_h = SHEET_W // cols // 2 * 2, SHEET_H // rows // 2 * 2
+    sheet_w, sheet_h = sheet_size(len(clips))
+    cell_w, cell_h = sheet_w // cols // 2 * 2, sheet_h // rows // 2 * 2
     inner_w, inner_h = cell_w - GAP, cell_h - GAP
-    font_size = max(18, cell_h // 16)
+    font_size = max(16, cell_h // 16)
 
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-n"]
     for clip in clips:
@@ -175,7 +182,8 @@ class ContactSheetGUI:
             font=("Segoe UI", 10), fg=self.FG_DIM, bg=self.BG).pack()
 
         cols, rows = grid_for(len(self.clips))
-        info = f"{len(self.clips)} clips  ->  {cols}x{rows} grid, {SHEET_W}x{SHEET_H}"
+        sheet_w, sheet_h = sheet_size(len(self.clips))
+        info = f"{len(self.clips)} clips  ->  {cols}x{rows} grid, {sheet_w}x{sheet_h}"
         if len(clips) > MAX_CLIPS:
             info += f"\n{len(clips) - MAX_CLIPS} more clips ignored (max {MAX_CLIPS})"
         if skipped:

@@ -5,7 +5,8 @@ Usage:
     python folder_contact_sheet.py "<path_to_folder>"
 
 - Finds movies in the folder and its subfolders (one-clip-per-folder packs).
-- Up to 16 clips (grid grows to fit: 2 clips = 2x1, 5 = 3x2, 16 = 4x4).
+- Up to 16 clips per sheet (grid grows to fit: 2 clips = 2x1, 5 = 3x2, 16 = 4x4).
+  More clips -> several sheets: _contact_sheet_01.mp4, _02 ...
 - Sheet is 1920x1080 for up to 9 clips, 2560x1440 for 10-16.
 - Secondary elements are skipped: names with a _matte or _alpha part, and
   extra colorspace / resolution variants of the same clip (keeps REC709,
@@ -31,7 +32,7 @@ SKIP_TAGS = ("matte", "alpha")   # skip clips whose name has _matte / _alpha as 
 FONT = r"C\:/Windows/Fonts/arialbd.ttf"   # colon escaped for the ffmpeg filter graph
 
 _SKIP_RE = re.compile(r"(^|[._\-])(%s)([._\-]|$)" % "|".join(SKIP_TAGS), re.IGNORECASE)
-_SHEET_RE = re.compile(r"_contact_sheet(_v\d{3})?$", re.IGNORECASE)   # our own outputs
+_SHEET_RE = re.compile(r"_contact_sheet(_v\d{3})?(_\d{2})?$", re.IGNORECASE)   # our own outputs
 
 # Variant tags: the same clip delivered in several colorspaces / resolutions
 # (PF0023-01_Clip-1_LOG3G10_4K.mov + PF0023-01_Clip-1_REC709_4K.mov).
@@ -147,16 +148,24 @@ def sheet_size(n):
     return (1920, 1080) if n <= HD_MAX_CLIPS else (2560, 1440)
 
 
-def unique_output(folder):
-    """<parent>/<FolderName>_contact_sheet.mp4, versioned if it already exists."""
+def split_sheets(clips):
+    """Chunks of MAX_CLIPS, in name order."""
+    return [clips[i:i + MAX_CLIPS] for i in range(0, len(clips), MAX_CLIPS)]
+
+
+def output_paths(folder, n_sheets):
+    """<parent>/<FolderName>_contact_sheet.mp4, or _contact_sheet_01.mp4, _02 ...
+    for several sheets. If any of the set exists, the whole set gets _v002, _v003 ..."""
     folder = os.path.normpath(folder)
     parent, name = os.path.dirname(folder), os.path.basename(folder).replace(" ", "_")
-    out = os.path.join(parent, f"{name}_contact_sheet.mp4")
-    v = 2
-    while os.path.exists(out):
-        out = os.path.join(parent, f"{name}_contact_sheet_v{v:03d}.mp4")
+    v = 1
+    while True:
+        base = f"{name}_contact_sheet" + (f"_v{v:03d}" if v > 1 else "")
+        outs = [os.path.join(parent, f"{base}.mp4")] if n_sheets == 1 else \
+               [os.path.join(parent, f"{base}_{i:02d}.mp4") for i in range(1, n_sheets + 1)]
+        if not any(os.path.exists(o) for o in outs):
+            return outs
         v += 1
-    return out
 
 
 def build_command(clips, fps, length, output_path):
@@ -211,10 +220,10 @@ class ContactSheetGUI:
 
     def __init__(self, folder, clips, skipped):
         self.folder = folder
-        self.all_clips = clips
-        self.clips = clips[:MAX_CLIPS]
+        self.sheets = split_sheets(clips)
         self.skipped = skipped
-        self.output_path = unique_output(folder)
+        self.output_paths = output_paths(folder, len(self.sheets))
+        self.current_out = None
         self.proc = None
         self.cancelled = False
 
@@ -235,16 +244,20 @@ class ContactSheetGUI:
         tk.Label(self.root, text=os.path.basename(os.path.normpath(folder)),
             font=("Segoe UI", 10), fg=self.FG_DIM, bg=self.BG).pack()
 
-        cols, rows = grid_for(len(self.clips))
-        sheet_w, sheet_h = sheet_size(len(self.clips))
-        info = f"{len(self.clips)} clips  ->  {cols}x{rows} grid, {sheet_w}x{sheet_h}"
-        if len(clips) > MAX_CLIPS:
-            info += f"\n{len(clips) - MAX_CLIPS} more clips ignored (max {MAX_CLIPS})"
+        if len(self.sheets) == 1:
+            cols, rows = grid_for(len(clips))
+            sheet_w, sheet_h = sheet_size(len(clips))
+            info = f"{len(clips)} clips  ->  {cols}x{rows} grid, {sheet_w}x{sheet_h}"
+        else:
+            info = f"{len(clips)} clips  ->  {len(self.sheets)} sheets of up to {MAX_CLIPS}"
         if skipped:
             info += f"\n{len(skipped)} secondary clips skipped"
         tk.Label(self.root, text=info, font=("Segoe UI", 10), fg=self.FG,
             bg=self.BG, justify="center").pack(pady=(10, 4))
-        tk.Label(self.root, text=os.path.basename(self.output_path), font=("Segoe UI", 9),
+        names = os.path.basename(self.output_paths[0])
+        if len(self.output_paths) > 1:
+            names += f"  ..  {os.path.basename(self.output_paths[-1])}"
+        tk.Label(self.root, text=names, font=("Segoe UI", 9),
             fg=self.FG_DIM, bg=self.BG).pack()
 
         self.progress = ttk.Progressbar(self.root, length=490, mode="determinate",
@@ -273,52 +286,63 @@ class ContactSheetGUI:
 
     def run(self):
         try:
-            length = max(clip_duration(c) for c in self.clips)
-            if length <= 0:
-                self.root.after(0, lambda: self.finish(False, "Could not read clip durations."))
-                return
-            fps = clip_fps(self.clips[0])
-            cmd, _, _ = build_command(self.clips, fps, length, self.output_path)
-
-            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                startupinfo=_SI, text=True, encoding="utf-8", errors="replace")
-            stderr_lines = []
-            reader = threading.Thread(target=lambda: stderr_lines.extend(self.proc.stderr), daemon=True)
-            reader.start()
-
-            # -progress pipe:1 writes key=value lines; out_time_us is the encoded position
-            for line in self.proc.stdout:
+            n = len(self.sheets)
+            for i, (sheet, out) in enumerate(zip(self.sheets, self.output_paths)):
+                label = f"Sheet {i + 1}/{n}  " if n > 1 else ""
+                self.set_status(f"{label}Probing clips...", pct=i / n * 100)
+                length = max(clip_duration(c) for c in sheet)
+                if length <= 0:
+                    self.root.after(0, lambda: self.finish(False, "Could not read clip durations."))
+                    return
+                cmd, _, _ = build_command(sheet, clip_fps(sheet[0]), length, out)
+                self.current_out = out
+                err = self.encode(cmd, length, i, n, label)
                 if self.cancelled:
-                    break
-                if line.startswith("out_time_us="):
-                    try:
-                        t = int(line.split("=", 1)[1]) / 1e6
-                    except ValueError:
-                        continue
-                    pct = min(100, t / length * 100)
-                    self.set_status(f"Encoding  {t:5.1f}s / {length:.1f}s", pct=pct)
-            self.proc.wait()
-            reader.join(timeout=2)
-
-            if self.cancelled:
-                return
-            if self.proc.returncode != 0:
-                err = "".join(stderr_lines[-15:]).strip() or f"ffmpeg exited with code {self.proc.returncode}"
-                self.root.after(0, lambda: self.finish(False, err))
-                return
+                    return
+                if err:
+                    self.root.after(0, lambda: self.finish(False, err))
+                    return
+            self.current_out = None
             self.root.after(0, lambda: self.finish(True))
         except Exception as e:
             self.root.after(0, lambda: self.finish(False, str(e)))
+
+    def encode(self, cmd, length, i, n, label):
+        """Run one ffmpeg encode; return an error message, or None on success."""
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            startupinfo=_SI, text=True, encoding="utf-8", errors="replace")
+        stderr_lines = []
+        reader = threading.Thread(target=lambda: stderr_lines.extend(self.proc.stderr), daemon=True)
+        reader.start()
+
+        # -progress pipe:1 writes key=value lines; out_time_us is the encoded position
+        for line in self.proc.stdout:
+            if self.cancelled:
+                break
+            if line.startswith("out_time_us="):
+                try:
+                    t = int(line.split("=", 1)[1]) / 1e6
+                except ValueError:
+                    continue
+                pct = (i + min(1, t / length)) / n * 100
+                self.set_status(f"{label}Encoding  {t:5.1f}s / {length:.1f}s", pct=pct)
+        self.proc.wait()
+        reader.join(timeout=2)
+
+        if self.proc.returncode != 0 and not self.cancelled:
+            return "".join(stderr_lines[-15:]).strip() or f"ffmpeg exited with code {self.proc.returncode}"
+        return None
 
     def cancel(self):
         if self.proc and self.proc.poll() is None:
             self.cancelled = True
             self.proc.terminate()
             self.proc.wait()
-            # a half-written file is useless; it was created by us, not an original
-            if os.path.exists(self.output_path):
+            # a half-written sheet is useless; it was created by us, not an original.
+            # Sheets that already finished are kept.
+            if self.current_out and os.path.exists(self.current_out):
                 try:
-                    os.remove(self.output_path)
+                    os.remove(self.current_out)
                 except OSError:
                     pass
         self.root.destroy()
@@ -333,8 +357,9 @@ class ContactSheetGUI:
                 cursor="hand2", command=self.root.destroy).pack()
             return
 
-        self.set_status("Done!", color=self.GREEN, pct=100)
-        out = self.output_path
+        n = len(self.output_paths)
+        self.set_status("Done!" if n == 1 else f"Done! {n} sheets", color=self.GREEN, pct=100)
+        out = self.output_paths[0]
         tk.Button(self.buttons, text="Play Video", width=14,
             font=("Segoe UI", 10), fg=self.BG, bg=self.GREEN,
             activebackground="#94e2d5", relief="flat", cursor="hand2",

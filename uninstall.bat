@@ -21,14 +21,19 @@ if %errorlevel% neq 0 (
     exit /b 1
 )
 
-echo  [1/2] Removing "Convert to Image Sequence" ...
+echo  [1/3] Removing "Convert to Image Sequence" ...
 echo.
 python "%~dp0install_context_menu.py" uninstall
 echo.
 
-echo  [2/2] Removing "Create MP4 from Image Sequence" ...
+echo  [2/3] Removing "Create MP4 from Image Sequence" ...
 echo.
 python "%~dp0install_images_to_video_menu.py" uninstall
+echo.
+
+echo  [3/3] Removing "Make Contact Sheet Movie" ...
+echo.
+python "%~dp0install_contact_sheet_menu.py" uninstall
 echo.
 
 echo  ╔══════════════════════════════════════════════╗

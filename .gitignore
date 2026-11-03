@@ -114,3 +114,6 @@ Thumbs.db
 desktop.ini
 *.log
 *.tmp
+
+# --- Local tool settings (contain studio paths) -------------
+audio_rules.json

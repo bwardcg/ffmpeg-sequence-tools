@@ -1,0 +1,9 @@
+{
+  "_help": "Copy to audio_rules.json (kept out of git). If the image folder is inside 'match', audio is preloaded from 'audio_dir'. [shot] matches one folder name and is reused in audio_dir. Use / or \\ in paths.",
+  "rules": [
+    {
+      "match": "X:/Projects/MyShow/SHOTS/[shot]/Variants",
+      "audio_dir": "X:/Projects/MyShow/SHOTS/[shot]/Plates"
+    }
+  ]
+}

@@ -162,6 +162,55 @@ def find_audio_file(*search_dirs):
     return found[0] if found else None
 
 
+AUDIO_RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "audio_rules.json")
+
+
+def _rule_to_regex(pattern):
+    """Turn 'X:/proj/SHOTS/[shot]/Variants' into a prefix regex.
+
+    Each [name] placeholder matches one folder name. Slashes and case are
+    ignored, and the pattern must end on a folder boundary.
+    """
+    parts = re.split(r"\[(\w+)\]", os.path.normcase(os.path.normpath(pattern)))
+    rx = ""
+    for i, part in enumerate(parts):
+        rx += re.escape(part) if i % 2 == 0 else rf"(?P<{part}>[^\\/]+)"
+    return re.compile("^" + rx + r"(?:[\\/]|$)")
+
+
+def rule_audio_dirs(path):
+    """Audio folders from audio_rules.json whose 'match' fits this path.
+
+    audio_rules.json (next to this script, not in git) looks like:
+      {"rules": [{"match": "X:/proj/SHOTS/[shot]/Variants",
+                  "audio_dir": "X:/proj/SHOTS/[shot]/Plates"}]}
+    Each [name] in audio_dir is filled with the folder that [name] matched.
+    """
+    try:
+        with open(AUDIO_RULES_FILE, encoding="utf-8") as f:
+            rules = json.load(f).get("rules", [])
+    except (OSError, ValueError):
+        return []
+    target = os.path.normcase(os.path.normpath(path))
+    dirs = []
+    for rule in rules:
+        try:
+            m = _rule_to_regex(rule["match"]).match(target)
+        except (KeyError, re.error):
+            continue
+        if not m:
+            continue
+        # Fill placeholders using the original-case folder names from path
+        orig = os.path.normpath(path)
+        audio_dir = rule.get("audio_dir", "")
+        for name in m.groupdict():
+            start, end = m.span(name)
+            audio_dir = audio_dir.replace(f"[{name}]", orig[start:end])
+        dirs.append(audio_dir)
+    return dirs
+
+
 # ── GUI ──────────────────────────────────────────────────────────────────────
 
 class ImagesToVideoGUI:
@@ -281,8 +330,10 @@ class ImagesToVideoGUI:
         tk.Label(audio_frame, text="Audio:", font=("Segoe UI", 10),
             fg=self.FG, bg=self.BG).pack(side="left")
 
-        # Auto-detect audio file in image dir, parent dir, or output dir
-        auto_audio = find_audio_file(self.directory, self.output_dir,
+        # Auto-detect audio: folders from audio_rules.json first, then the
+        # image dir, output dir and parent dir
+        auto_audio = find_audio_file(*rule_audio_dirs(self.directory),
+            self.directory, self.output_dir,
             os.path.dirname(os.path.normpath(self.directory)))
         self.audio_var = tk.StringVar(value=auto_audio or "")
         audio_entry = tk.Entry(audio_frame, textvariable=self.audio_var,

@@ -162,6 +162,17 @@ def find_audio_file(*search_dirs):
     return found[0] if found else None
 
 
+def default_start_frame(first_frame):
+    """Guess the shot's start frame from the sequence's numbering.
+
+    Renders numbered from 1001 use DEFAULT_START_FRAME; plates numbered
+    from 0001 (or 0000) start at 1 (or 0), so they get no audio offset.
+    """
+    if first_frame >= DEFAULT_START_FRAME:
+        return DEFAULT_START_FRAME
+    return 0 if first_frame == 0 else 1
+
+
 AUDIO_RULES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                 "audio_rules.json")
 
@@ -359,7 +370,7 @@ class ImagesToVideoGUI:
         # from it (start - first image) but can still be typed over.
         tk.Label(offset_frame, text="Start frame:", font=("Segoe UI", 10),
             fg=self.FG, bg=self.BG).pack(side="left")
-        self.start_var = tk.StringVar(value=str(DEFAULT_START_FRAME))
+        self.start_var = tk.StringVar(value=str(default_start_frame(self.first)))
         tk.Entry(offset_frame, textvariable=self.start_var,
             width=6, font=("Segoe UI", 10), bg=self.SURFACE, fg=self.FG,
             insertbackground=self.FG, relief="flat", bd=2

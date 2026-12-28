@@ -135,7 +135,9 @@ def build_ffmpeg_cmd(directory, base, ext, padding, fps, crf, preset,
             duration = frame_count / fps
             cmd += ["-t", f"{duration:.4f}"]
     cmd += [
-        "-movflags", "+faststart",
+        # negative_cts_offsets: without it the track header can come out one
+        # frame too long, and some apps then show e.g. 23.841 instead of 24 fps.
+        "-movflags", "+faststart+negative_cts_offsets",
         output_path
     ]
     return cmd

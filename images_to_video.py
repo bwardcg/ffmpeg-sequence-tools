@@ -90,9 +90,10 @@ def detect_sequence_in_directory(directory):
 
 def build_ffmpeg_cmd(directory, base, ext, padding, fps, crf, preset,
                      first_frame, output_path, audio_path=None, sep=".",
-                     frame_count=0, audio_offset_frames=0):
+                     frame_count=0, audio_offset_frames=0, max_frames=None):
     """Build the ffmpeg command list.
 
+    max_frames: stop after this many images (None = whole sequence).
     audio_offset_frames: slip the audio against the picture.
         > 0  audio starts later (silence padded in front)
         < 0  audio starts earlier (head of the audio is trimmed)
@@ -116,6 +117,8 @@ def build_ffmpeg_cmd(directory, base, ext, padding, fps, crf, preset,
         "-preset", preset,
         "-pix_fmt", "yuv420p",   # broad compatibility
     ]
+    if max_frames:
+        cmd += ["-frames:v", str(max_frames)]
     if audio_path:
         if audio_offset_frames and fps > 0:
             offset_sec = audio_offset_frames / fps
@@ -369,7 +372,7 @@ class ImagesToVideoGUI:
         # Start frame = the frame the audio begins on. The offset is derived
         # from it (start - first image) but can still be typed over.
         tk.Label(offset_frame, text="Start frame:", font=("Segoe UI", 10),
-            fg=self.FG, bg=self.BG).pack(side="left")
+            width=10, anchor="w", fg=self.FG, bg=self.BG).pack(side="left")
         self.start_var = tk.StringVar(value=str(default_start_frame(self.first)))
         tk.Entry(offset_frame, textvariable=self.start_var,
             width=6, font=("Segoe UI", 10), bg=self.SURFACE, fg=self.FG,
@@ -384,6 +387,20 @@ class ImagesToVideoGUI:
             insertbackground=self.FG, relief="flat", bd=2
         ).pack(side="left", padx=(6, 6))
         tk.Label(offset_frame, text="frames",
+            font=("Segoe UI", 9), fg=self.FG_MUTED, bg=self.BG).pack(side="left")
+
+        # End frame = last image to encode; blank runs to the end
+        end_frame = tk.Frame(self.root, bg=self.BG)
+        end_frame.pack(pady=(4, 2), **px, fill="x")
+
+        tk.Label(end_frame, text="End frame:", font=("Segoe UI", 10),
+            width=10, anchor="w", fg=self.FG, bg=self.BG).pack(side="left")
+        self.end_var = tk.StringVar()
+        tk.Entry(end_frame, textvariable=self.end_var,
+            width=6, font=("Segoe UI", 10), bg=self.SURFACE, fg=self.FG,
+            insertbackground=self.FG, relief="flat", bd=2
+        ).pack(side="left", padx=(6, 6))
+        tk.Label(end_frame, text=f"blank = last frame ({self.last})",
             font=("Segoe UI", 9), fg=self.FG_MUTED, bg=self.BG).pack(side="left")
 
         tk.Label(self.root,
@@ -512,6 +529,20 @@ class ImagesToVideoGUI:
                 "Audio offset must be a whole number of frames (e.g. 12 or -8).")
             return
 
+        end_text = self.end_var.get().strip()
+        max_frames = None
+        if end_text:
+            try:
+                end = int(end_text)
+                if end < self.first or end > self.last:
+                    raise ValueError
+            except ValueError:
+                messagebox.showerror("Invalid End Frame",
+                    f"End frame must be between {self.first} and {self.last}, "
+                    "or blank for the last frame.")
+                return
+            max_frames = end - self.first + 1
+
         # Warn if file exists
         if os.path.isfile(output_path):
             if not messagebox.askyesno("Overwrite?",
@@ -522,18 +553,21 @@ class ImagesToVideoGUI:
         self.convert_btn.config(state="disabled", bg=self.BTN_BG)
         self._ui(self._set_status, "Converting...")
         threading.Thread(target=self._run_convert,
-            args=(fps, crf, preset, output_path, audio_path, audio_offset),
+            args=(fps, crf, preset, output_path, audio_path, audio_offset,
+                  max_frames),
             daemon=True).start()
 
     def _run_convert(self, fps, crf, preset, output_path, audio_path=None,
-                     audio_offset=0):
+                     audio_offset=0, max_frames=None):
         try:
+            frame_count = max_frames or self.count
             cmd = build_ffmpeg_cmd(
                 self.directory, self.base, self.ext, self.padding,
                 fps, crf, preset, self.first, output_path,
                 audio_path=audio_path, sep=self.sep,
-                frame_count=self.count,
-                audio_offset_frames=audio_offset
+                frame_count=frame_count,
+                audio_offset_frames=audio_offset,
+                max_frames=max_frames
             )
 
             # Log the full command for debugging
@@ -555,7 +589,7 @@ class ImagesToVideoGUI:
             # Read stderr for progress (ffmpeg writes progress to stderr)
             # We'll parse "frame=  123" from ffmpeg output
             frame_re = re.compile(r'frame=\s*(\d+)')
-            total_expected = self.count
+            total_expected = frame_count
 
             # Read output in a thread to avoid blocking
             stderr_lines = []
